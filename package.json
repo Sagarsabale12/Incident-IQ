@@ -1,0 +1,42 @@
+{
+  "name": "incident-iq",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "predev": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./Start-IncidentIQMongo.ps1",
+    "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "node --watch server/index.js",
+    "dev:web": "vite",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "seed": "node server/seed.js",
+    "ai:check": "node server/check-investigation.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "connect-mongo": "^6.0.0",
+    "express": "^5.1.0",
+    "express-session": "^1.18.1",
+    "lucide-react": "^0.468.0",
+    "mongoose": "^9.13.6",
+    "multer": "^2.5.0",
+    "nodemon": "^3.1.11",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "recharts": "^3.11.3",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.0",
+    "playwright-core": "^1.66.1",
+    "vite": "^6.4.0"
+  },
+  "overrides": {
+    "rollup": "4.59.0"
+  }
+}
