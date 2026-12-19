@@ -7,7 +7,7 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "predev": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./Start-IncidentIQMongo.ps1",
+    "predev": "node server/start-dev-mongo.js",
     "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "node --watch server/index.js",
     "dev:web": "vite",

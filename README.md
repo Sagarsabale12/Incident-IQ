@@ -96,8 +96,8 @@ SLA deadlines and agent workloads are calculated by backend services rather than
 
 ### Prerequisites
 
-- Node.js and npm (compatible versions specified by the repository).
-- Git and a compatible MongoDB installation.
+- Node.js 22.12 or later, npm and Git.
+- For a fresh clone, a separate MongoDB installation or an existing deployment. CI uses MongoDB Community Server 8.0. See the installation instructions for [Windows](https://www.mongodb.com/docs/v8.0/tutorial/install-mongodb-on-windows/) or [Linux and macOS](https://www.mongodb.com/docs/v8.0/administration/install-community/).
 - Optional: OpenRouter API key and MongoDB Compass.
 
 ### 1. Install dependencies
@@ -110,24 +110,33 @@ npm install
 
 ### 2. Configure environment variables
 
-Copy `.env.example` to a private `.env` file. If `server/.env` exists, ensure its active configuration matches the root settings. Do not commit private environment files.
+On a fresh clone, copy `.env.example` to a private `.env` file (`Copy-Item .env.example .env` in PowerShell or `cp .env.example .env` in a POSIX shell). If you already have a private `.env`, keep it. If `server/.env` exists, it takes precedence over the root file. Environment variables already set in the shell take precedence over either file. Keep private environment files out of Git.
 
 ```dotenv
 MONGODB_URI=mongodb://127.0.0.1:27028/incident_iq
 HOST=127.0.0.1
 PORT=3001
-SESSION_SECRET=replace-with-a-unique-long-random-secret
+SESSION_SECRET=replace-with-a-long-random-value
 OPENROUTER_API_KEY=
 OPENROUTER_MODEL=
 ```
 
-Generate a strong session secret and configure an OpenRouter key and supported model for live AI features. Without provider access, manual ticket workflows remain available.
+Generate a session secret with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` and replace the placeholder in your private `.env`. Configure an OpenRouter key and supported model to use live AI features. Manual ticket workflows work with both OpenRouter values empty.
 
 ### 3. Start MongoDB and the application
 
-The Windows development startup helper starts or verifies the local MongoDB instance on port `27028`. On a fresh clone, install a compatible MongoDB instance and configure it for the expected URI and startup script; private bundled binaries and database files are not distributed.
+**Existing bundled Windows installation.** Keep `.local/mongod.exe`, `.local/mongo-preview` and your backups in place. With `MONGODB_URI=mongodb://127.0.0.1:27028/incident_iq`, `npm run dev` automatically starts MongoDB using the existing data directory or verifies that the running instance uses that directory. Startup stops if the database files are incomplete or the listener cannot be verified.
 
-From the project root:
+**Fresh clone or separately managed MongoDB.** Start your MongoDB service and set `MONGODB_URI` to its connection string, including the database name. A fresh clone can start with an empty database. If you want a standalone instance, run these commands from the project root in PowerShell and leave the terminal running. Use the installed executable's full path if `mongod` is outside your PATH.
+
+```powershell
+New-Item -ItemType Directory -Force .local/mongo-dev | Out-Null
+mongod --dbpath .local/mongo-dev --bind_ip 127.0.0.1 --port 27029
+```
+
+In a POSIX shell, create the directory with `mkdir -p .local/mongo-dev`, then run the same `mongod` command. For this example, set `MONGODB_URI=mongodb://127.0.0.1:27029/incident_iq` in your private `.env`. If port `27029` is in use, choose another unused port and update both the command and the URI.
+
+From the project root, run the app. If you started MongoDB in the foreground, use a second terminal.
 
 ```sh
 npm run dev
@@ -158,7 +167,7 @@ npm run build
 npm start
 ```
 
-Production deployment requires appropriate database configuration, secrets and HTTPS.
+Open the backend URL printed at startup to use the built frontend. Production deployment requires appropriate database configuration, secrets and HTTPS. For a local production-mode check, set `NODE_ENV=production` in the active environment before running `npm start`. Public registration is limited to requester accounts in production mode.
 
 ## AI-assisted development with Code0
 
@@ -176,14 +185,16 @@ I used the [Code0 VS Code extension](https://marketplace.visualstudio.com/items?
 
 ## Testing and security
 
-Run the automated tests and build from the project root:
+Run the automated tests and build from the project root. To include the database and Chromium integration tests, start a disposable MongoDB instance using its own data directory and an unused port. The example below assumes that instance is on port `27029`. The tests create and drop their own databases. Set `TEST_BROWSER_EXECUTABLE` to the full path of an installed Chromium-based browser such as Chrome or Edge.
 
-```sh
-npm test
+```powershell
+$env:MONGO_TEST_URI = 'mongodb://127.0.0.1:27029'
+$env:TEST_BROWSER_EXECUTABLE = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 npm run build
+npm test
 ```
 
-Use the repository's test configuration and an isolated MongoDB database. Existing tests cover registration, role authorization, ticket workflows, AI investigation, platform features and browser journeys. GitHub Actions is configured for tests and builds.
+In a POSIX shell, export the same variables with your local paths before running the commands. Without `MONGO_TEST_URI`, the database tests are skipped. The browser test also requires `TEST_BROWSER_EXECUTABLE` and a built `dist/` directory. GitHub Actions runs the database tests and build. The browser test runs locally with the configuration above.
 
 The application uses signed HTTP-only session cookies, salted password hashes, role-scoped API access, ownership checks and permission-checked attachments. Agent-only notes remain restricted. Keep credentials, private environment files, database backups and confidential data outside version control.
 
@@ -198,7 +209,6 @@ A short demonstration video will be added after live AI verification.
 - Live AI generation depends on OpenRouter availability and quota; final live verification is pending.
 - Reconcile report date ranges and category consistency.
 - Improve partial-loading resilience and expand targeted regression tests.
-- Verify clean-clone startup and final automated test results before submission.
 - Add production agent provisioning and operational hardening before public deployment.
 
 ## Author
