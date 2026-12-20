@@ -204,10 +204,11 @@ The application uses signed HTTP-only session cookies, salted password hashes, r
 
 ## Demonstration
 
-The Chromium test exercises the ticket lifecycle on desktop and checks the interface on a mobile viewport.
+Watch the IncidentIQ project demonstration covering the requester and support agent workflows, AI-assisted investigation, automatic ticket classification, ticket resolution, SLA management, reporting, Knowledge Base and other key features.
 
-<!-- Replace the line above with: [Watch the IncidentIQ demonstration](YOUR_ACTUAL_VIDEO_URL) -->
+[▶ Watch the IncidentIQ Demonstration Video](https://drive.google.com/file/d/11tb58IiSGLqdLSciiJGPw2rIWb30hN-A/view?usp=drivesdk)
 
+The Chromium test also verifies the ticket lifecycle on desktop and checks the interface on a mobile viewport.
 ## Known limitations and future work
 
 - Live AI generation depends on OpenRouter model routing, response validity and quota. Local fallback is available when a live investigation fails.
