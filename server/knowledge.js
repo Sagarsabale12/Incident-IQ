@@ -34,12 +34,19 @@ export async function searchArticles(user, q, { category, limit = 50, status } =
 export async function findSupportArticles(...evidence) {
   const terms = (evidence.filter(Boolean).join(' ').match(/[\p{L}\p{N}]{3,}/gu) ?? [])
     .map((term) => term.toLowerCase()).filter((term) =>
-      !/^(the|and|but|with|for|when|what|where|can|cannot|unable|please|have|this|that|you|your|help|ticket|issue|error|application|after|shows|show|about)$/.test(term))
+      !/^(the|and|but|with|for|when|what|where|can|cannot|unable|please|have|this|that|you|your|help|ticket|issue|error|application|after|shows|show|about|using|use|work|works|support|across|multiple|files?)$/.test(term))
   const search = [...new Set(terms)].slice(0, 12).join(' ').slice(0, 120)
   if (!search) return []
   await Article.init()
-  return Article.find({ status: 'published', $text: { $search: search } })
-    .select('title summary content').sort({ score: { $meta: 'textScore' } }).limit(4).lean()
+  const candidates = await Article.find({ status: 'published', $text: { $search: search } })
+    .select('title summary content tags category').sort({ score: { $meta: 'textScore' } }).limit(16).lean()
+  const keywords = new Set(terms)
+  return candidates.filter(({ title, summary, tags, category }) => {
+    const articleTerms = [title, summary, category, ...(tags ?? [])].join(' ').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []
+    const matches = [...new Set(articleTerms)].filter((term) => keywords.has(term))
+    return matches.length >= 2 || matches.some((term) => /^\d{3}$/.test(term))
+  }).slice(0, 4)
+
 }
 
 export function registerKnowledge(router, requireAgent) {

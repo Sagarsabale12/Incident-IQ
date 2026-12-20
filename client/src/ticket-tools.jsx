@@ -100,7 +100,7 @@ export function Satisfaction({ ticket, ratings, agent, busy, mutate }) {
 }
 
 function AnalysisList({ title, items }) {
-  return <div><h4>{title}</h4>{items.length ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">None identified.</p>}</div>
+  return items?.length ? <div>{title && <h4>{title}</h4>}<ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul></div> : null
 }
 
 const outcomeLabels = {
@@ -108,41 +108,52 @@ const outcomeLabels = {
   'needs-requester': 'Needs information', investigate: 'Investigation required', 'review-resolution': 'Solution available',
 }
 
-function AnalysisContent({ output }) {
+const savedFindingLabels = {
+  summary: 'Problem summary', impact: 'Business impact', possibleCause: 'Possible cause', nextAction: 'Next action',
+  troubleshooting: 'Troubleshooting', questions: 'Requester questions', solutions: 'Knowledge Base notes',
+  majorIncident: 'Major incident notes',
+}
+
+function AnalysisContent({ output, openArticle }) {
+  const actions = new Set([...(output.nextActions ?? []), ...(output.recommendedSolution?.steps ?? [])])
   return <div className="investigation-content">
     <div className="investigation-outcome"><h4>Analysis outcome</h4><strong role="status">{outcomeLabels[output.outcome ?? output.decision]}</strong></div>
     <div><h4>Issue summary</h4><p>{output.summary}</p></div>
-    <div className="investigation-next"><h4>Recommended next action</h4>
-      <ol>{output.nextActions.map((item, index) => <li key={index}>{item}</li>)}</ol></div>
-    <AnalysisList title="Confirmed information" items={output.confirmed.map(({ quote, source }) => <>{quote} <small className="muted">· {source}</small></>)} />
-    {(output.outcome === 'NEEDS_INFORMATION' || output.questions.length > 0) && <>
-      <AnalysisList title="Outstanding questions" items={output.questions.map(({ question, asked }) => <>{question} {asked && <small className="muted">· Sent, awaiting answer</small>}</>)} />
+    {output.impact && <div><h4>Business impact</h4><p>{output.impact}</p></div>}
+    <AnalysisList title="Recommended next action" items={(output.nextActions ?? []).filter((item) => !output.recommendedSolution?.steps.includes(item))} />
+    <AnalysisList title="Confirmed information" items={(output.confirmed ?? []).map(({ quote, source }) => <>{quote} <small className="muted">· {source}</small></>)} />
+    {(output.outcome === 'NEEDS_INFORMATION' || output.questions?.length > 0) && <>
+      <AnalysisList title="Outstanding questions" items={(output.questions ?? []).map(({ question, asked }) => <>{question} {asked && <small className="muted">· Sent, awaiting answer</small>}</>)} />
     </>}
     {output.recommendedSolution && <div className="investigation-next"><h4>Recommended solution</h4>
       <p>{output.recommendedSolution.reason.quote} <small className="muted">· {output.recommendedSolution.reason.source}</small></p>
       <ol>{output.recommendedSolution.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
       {output.recommendedSolution.confirmedFix && <p><strong>Confirmed fix</strong> {output.recommendedSolution.confirmedFix}</p>}
     </div>}
-    <details><summary>Investigation details</summary><div className="investigation-content">
-      <AnalysisList title="Answered questions" items={output.answeredQuestions?.map(({ question, answer }) => <>{question} {answer.quote}</>)} />
-      <AnalysisList title="Hypotheses" items={output.possibleCauses} />
-      <AnalysisList title="Suggested troubleshooting" items={output.troubleshooting} />
-      <p><strong>Suggested priority</strong> {output.priority ?? 'Needs more evidence'} · <strong>Suggested category</strong> {output.category ?? 'Unspecified'}</p>
-      {output.tags?.length > 0 && <p><strong>Suggested tags</strong> {output.tags.join(', ')}</p>}
-    </div></details>
+    <AnalysisList title="Hypotheses to verify" items={output.possibleCauses} />
+    <AnalysisList title="Troubleshooting steps" items={output.troubleshooting?.filter((item) => !actions.has(item))} />
+    {output.majorIncident && <div><h4>Major incident review</h4><p>{output.majorIncident}</p></div>}
+    <section><h4>Knowledge Base</h4>
+      {output.knowledgeBase?.length ? <ul>{output.knowledgeBase.map(({ id, title, summary }) => <li key={id}>
+        <button className="plain-button" type="button" onClick={() => openArticle(id)}>{title}</button> {summary}
+      </li>)}</ul> : <p className="muted">No relevant published articles found.</p>}
+    </section>
+    {Boolean(output.answeredQuestions?.length) && <details><summary>Answered questions</summary>
+      <AnalysisList items={output.answeredQuestions.map(({ question, answer }) => <>{question} {answer.quote}</>)} />
+    </details>}
     {output.publicReply && <div><h4>Suggested public reply</h4><p>{output.publicReply}</p></div>}
     {output.resolution && !output.recommendedSolution && <div><h4>Suggested resolution</h4><p>{output.resolution}</p></div>}
   </div>
 }
 
-export function Investigation({ api, path, refresh, onVersion, onPrepare }) {
+export function Investigation({ api, path, refresh, onVersion, onRelated, onPrepare, onReply, openArticle, savedFindings }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(false)
   const [issue, setIssue] = useState('')
   const [reload, setReload] = useState(0)
   const cursor = useRef(null)
   const request = useRef(null)
-  const prepared = useRef(null)
+  const awaitingDraft = useRef(false)
   const prepare = useRef(onPrepare)
   prepare.current = onPrepare
   const endpoint = path + '/analysis'
@@ -154,40 +165,52 @@ export function Investigation({ api, path, refresh, onVersion, onPrepare }) {
       try {
         const result = await api(endpoint, { signal: controller.signal })
         if (controller.signal.aborted) return
+        setIssue('')
         setData(result)
         cursor.current = result.before
         onVersion(result.revision)
-        if (result.current && prepared.current !== result.latest.analyzedAt) {
-          prepared.current = result.latest.analyzedAt
+        onRelated(result.current ? result.latest.output.relatedTickets : undefined)
+        if (result.current && awaitingDraft.current && !result.pending) {
+          awaitingDraft.current = false
           prepare.current(result.latest.output, result.latest.revision)
+        }
+        if (!result.pending && !result.current && awaitingDraft.current) {
+          awaitingDraft.current = false
+          if (!result.issue) setIssue('Ticket information changed during analysis. Analyze again to use the latest evidence.')
         }
         if (result.pending) {
           const wait = result.scheduledAt ? new Date(result.scheduledAt).getTime() - Date.now() : 0
           poll = setTimeout(load, Math.min(15_000, Math.max(2000, wait)))
         }
       } catch (error) {
-        if (!controller.signal.aborted) setIssue(error.message)
+        if (!controller.signal.aborted) {
+          setIssue(error.message)
+          if (awaitingDraft.current) poll = setTimeout(load, 4000)
+        }
       }
     }
     load()
     return () => { controller.abort(); clearTimeout(poll) }
-  }, [api, endpoint, onVersion, refresh, reload])
+  }, [api, endpoint, onVersion, onRelated, refresh, reload])
 
   useEffect(() => () => request.current?.abort(), [])
 
   async function generate() {
     if (request.current) return
     if (data?.current && (data.latest.output.source !== 'fallback' || !data.enabled)) {
+      setIssue('')
       prepare.current(data.latest.output, data.latest.revision)
       return
     }
     const controller = new AbortController()
     request.current = controller
+    awaitingDraft.current = true
     setIssue(''); setLoading(true)
     try {
       await api(endpoint, { method: 'POST', signal: controller.signal })
       setReload((value) => value + 1)
     } catch (error) {
+      awaitingDraft.current = false
       if (!controller.signal.aborted) setIssue(error.message)
     } finally {
       request.current = null
@@ -225,12 +248,15 @@ export function Investigation({ api, path, refresh, onVersion, onPrepare }) {
       {(issue || data?.issue) && <span>{issue || data.issue}</span>}
     </div>
     {current && <>
-      <strong role="status">{outcomeLabels[output.outcome]}</strong>
-      <details><summary>Evidence and question history</summary><AnalysisContent output={output} /></details>
+      <AnalysisContent output={output} openArticle={openArticle} />
+      {output.publicReply && <button className="secondary" onClick={() => onReply(output.publicReply, latest.revision)}>Use draft in conversation</button>}
     </>}
+    {Object.entries(savedFindings ?? {}).some(([field, value]) => savedFindingLabels[field] && value) &&
+      <details><summary>Previously saved investigation findings</summary>{Object.entries(savedFindings).map(([field, value]) =>
+        savedFindingLabels[field] && value ? <div key={field}><h4>{savedFindingLabels[field]}</h4><p>{value}</p></div> : null)}</details>}
     {history.length > 0 && <details className="investigation-history"><summary>Previous analysis history</summary>
       {history.map((entry) => <details key={entry.revision}><summary><time dateTime={entry.analyzedAt}>{new Date(entry.analyzedAt).toLocaleString()}</time> · Outdated</summary>
-        <AnalysisContent output={entry.output} />
+        <AnalysisContent output={entry.output} openArticle={openArticle} />
       </details>)}
       {data.before !== null && <button className="secondary" onClick={() => { if (cursor.current !== null) older() }}>Load older analyses</button>}
     </details>}

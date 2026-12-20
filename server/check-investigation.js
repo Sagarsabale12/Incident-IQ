@@ -38,15 +38,24 @@ const cases = [
   ['C', outage, null, (out) => { assert.equal(out.priority, 'P1'); assert(out.majorIncident); assert(out.nextActions.length) }],
   ['F', updated, previous, (out) => { assert.equal(out.outcome, 'SOLUTION_AVAILABLE'); assert.deepEqual(out.questions, []); assert.match(out.publicReply, /10\s*MB/i) }],
 ]
+const budget = process.argv.includes('--updated-only') ? 2 : 6
 let calls = 0
-const config = { ...settings, async fetchRequest(url, request) {
+const config = { ...settings, maxAttempts: 2, onDiagnostic: (details) => console.log('Response diagnostics', JSON.stringify(details)), async fetchRequest(url, request) {
+  if (calls >= budget) throw new Error('Verification request budget exhausted')
   calls++
-  const response = await fetch(url, request)
-  if (!response.ok) console.log('OpenRouter HTTP status', response.status)
-  return response
+  const started = Date.now()
+  try {
+    const response = await fetch(url, request)
+    console.log('OpenRouter HTTP status', response.status, 'in', Date.now() - started, 'ms')
+    return response
+  } catch (error) {
+    console.log('OpenRouter request ended after', Date.now() - started, 'ms:', error.cause?.code ?? error.name)
+    throw error
+  }
 } }
 
 for (const [label, sample, prior, check] of cases.filter(([label]) => !process.argv.includes('--updated-only') || label === 'F')) {
+  if (calls >= budget) break
   try {
     const result = await analyzeInvestigation(sample, prior, config, () => true)
     if (!result.output) {

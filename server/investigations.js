@@ -24,8 +24,9 @@ export function requireCurrentAnalysis(ticket, expected, { reviewed = false } = 
 }
 
 export function createInvestigations(config, environment, { debounceMs = 2000, cooldownMs = 20_000 } = {}) {
-  const enabled = Boolean(environment.AI_EXTERNAL_DATA !== 'false' && config.key && config.model)
+  const enabled = Boolean(environment.AI_EXTERNAL_DATA !== 'false' && config.key && (config.model || config.fallbackModels?.length))
   const starts = []
+  let activeRun
   let timer
   let wakeAt = Infinity
   let running = false
@@ -48,14 +49,14 @@ export function createInvestigations(config, environment, { debounceMs = 2000, c
 
   // Messages and attachment metadata live outside the ticket document. Fence their writes
   // with a ticket version before saving them so the worker cannot commit an intermediate snapshot.
-  async function writeContext(ticket, { refresh, expected, carry }, persist) {
+  async function writeContext(ticket, { expected, carry }, persist) {
     const filter = { _id: ticket._id, ...(expected !== undefined && { ...versionMatch(ticket), ...noActiveWrites() }) }
     const token = randomUUID()
     const update = { $inc: { investigationRevision: 1 }, $unset: { 'investigation.issue': '' },
       $push: { 'investigation.writes': { token, expiresAt: new Date(Date.now() + 120_000) } } }
-    const queued = refresh && ticket.status !== 'Resolved'
-    if (queued) update.$max = { 'investigation.dueAt': new Date(Date.now() + debounceMs) }
+    update.$unset['investigation.dueAt'] = ''
     if (!(await Ticket.updateOne(filter, update, noTimestamps)).matchedCount) throw draftConflict()
+    if (activeRun?.id === String(ticket._id)) activeRun.controller.abort()
     try {
       const saved = await persist()
       if (carry) await Ticket.updateOne({ _id: ticket._id, investigationRevision: expected + 1 },
@@ -63,9 +64,7 @@ export function createInvestigations(config, environment, { debounceMs = 2000, c
       return saved
     } finally {
       const finish = { $pull: { 'investigation.writes': { $or: [{ token }, { expiresAt: { $lte: new Date() } }] } } }
-      if (queued) finish.$max = { 'investigation.dueAt': new Date(Date.now() + debounceMs) }
       await Ticket.updateOne({ _id: ticket._id }, finish, noTimestamps)
-      if (queued) wake(debounceMs)
     }
   }
 
@@ -88,14 +87,9 @@ export function createInvestigations(config, environment, { debounceMs = 2000, c
         const prior = await Message.find({ ticket: ticket._id, author: message.author, visibility: 'public' }).select('body').lean()
         refresh = !prior.some(({ body }) => normalizeMessage(body) === normalized)
       }
-      if (refresh && !requester && expected === undefined) {
-        refresh = Boolean(await Ticket.exists({ _id: ticket._id, $or: [
-          { 'investigation.current': { $exists: true } }, { 'investigation.dueAt': { $exists: true } },
-          { 'investigation.leaseUntil': { $exists: true } }, { 'investigation.attempts.0': { $exists: true } },
-        ] }))
-      }
+
     }
-    if (refresh || (isPublic && !requester) || expected !== undefined) await writeContext(ticket, { refresh, expected, carry }, persist)
+    if (refresh || (isPublic && !requester) || expected !== undefined) await writeContext(ticket, { expected, carry }, persist)
     else await persist()
     if (isPublic) {
       await Ticket.updateOne({ _id: ticket._id }, { $max: { updatedAt: message.createdAt } }, noTimestamps)
@@ -118,6 +112,16 @@ export function createInvestigations(config, environment, { debounceMs = 2000, c
   }
 
   async function run(ticket, leaseUntil) {
+    const controller = new AbortController()
+    activeRun = { id: String(ticket._id), controller }
+    try {
+      await investigate(ticket, leaseUntil, controller.signal)
+    } finally {
+      activeRun = null
+    }
+  }
+
+  async function investigate(ticket, leaseUntil, signal) {
     const lease = { _id: ticket._id, 'investigation.leaseUntil': leaseUntil }
     const guard = { ...lease, ...versionMatch(ticket), ...noActiveWrites() }
     const release = { 'investigation.leaseUntil': '' }
@@ -142,7 +146,7 @@ export function createInvestigations(config, environment, { debounceMs = 2000, c
         const startedAt = Date.now()
         starts.push(startedAt)
         await Ticket.updateOne(lease, { $set: { 'investigation.attempts': [...attempts, startedAt].map((time) => new Date(time)) } }, noTimestamps)
-        const generated = enabled ? await analyzeInvestigation(context, previous?.output, config, () => Ticket.exists(guard))
+        const generated = enabled ? await analyzeInvestigation(context, previous?.output, config, async () => !signal.aborted && Boolean(await Ticket.exists(guard)), signal)
           : { issue: 'OpenRouter is disabled or unconfigured.' }
         result = generated.output || generated.stale ? generated
           : { ...fallbackInvestigation(context, previous?.output), issue: generated.issue }
@@ -169,10 +173,7 @@ export function createInvestigations(config, environment, { debounceMs = 2000, c
       }
     }
     await Ticket.updateOne(lease, { $unset: release }, noTimestamps)
-    // If a new reply already queued work, preserve its debounce time.
-    await Ticket.updateOne({ _id: ticket._id, 'investigation.dueAt': { $exists: false } },
-      { $set: { 'investigation.dueAt': new Date(Date.now() + debounceMs) } }, noTimestamps)
-    wake(debounceMs)
+
   }
 
   async function pump() {

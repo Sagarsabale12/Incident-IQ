@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { analyzeInvestigation } from '../investigation-analysis.js'
+import { analyzeInvestigation, fallbackInvestigation } from '../investigation-analysis.js'
 import { requestStructuredDraft } from '../openrouter.js'
 import { z } from 'zod'
 
@@ -95,7 +95,7 @@ test('SOLUTION_AVAILABLE explains the cause, offers steps and drafts a public re
   assert.equal(output.outcome, 'SOLUTION_AVAILABLE')
   assert.deepEqual(output.recommendedSolution.reason, { quote: cause, source: 'Agent-verified finding' })
   assert.deepEqual(output.recommendedSolution.steps, [step])
-  assert.match(output.resolution, /Recommended steps/)
+  assert.equal(output.resolution, null)
   assert.equal(output.recommendedSolution.confirmedFix, null)
   assert.match(output.publicReply, /after compressing it/)
   assert.doesNotMatch(output.publicReply, /18 MB|10 MB|proxy/)
@@ -134,4 +134,56 @@ test('provider recovers from a timed-out primary and invalid fallback output wit
   }, z.strictObject({ answer: z.string() }), 'test_answer', 'Return an answer', {})
   assert.deepEqual(result.output, { answer: 'Recovered' })
   assert.equal(requests, 3)
+})
+
+test('fallback uses the reported behavior in PDF upload and invoice download cases', () => {
+  const make = (title, description, reply) => {
+    const sources = new Map([
+      ['title', { text: title, type: 'report' }], ['description', { text: description, type: 'report' }],
+    ])
+    const conversation = reply ? [{ role: 'requester', text: reply }] : []
+    if (reply) sources.set('public-1', { text: reply, type: 'requester' })
+    return { publicContext: { title, description, conversation, latestRequesterReply: conversation[0] }, sources,
+      ticket: { status: 'Open' }, workloads: [{ _id: 'existing-agent', name: 'Test Agent', active: 1, critical: 0 }] }
+  }
+  const a = fallbackInvestigation(make('Unable to upload PDF', 'I am unable to upload a PDF file.')).output
+  assert.equal(a.outcome, 'NEEDS_INFORMATION')
+  assert.match(a.publicReply, /error/)
+  const b = fallbackInvestigation(make('Unable to upload PDF', 'I am unable to upload a PDF file.',
+    'PDF files larger than 5 MB fail to upload with HTTP 413. Smaller files upload successfully. Three employees have reported this issue.'), a).output
+  assert.equal(b.outcome, 'INVESTIGATION_REQUIRED')
+  assert.deepEqual(b.questions, [])
+  assert.match(b.possibleCauses.join(' '), /request-body limit/)
+  assert.match(b.impact, /Three employees/i)
+  assert.deepEqual([b.priority, b.category, b.tags, b.assignee._id], ['P3', 'Uploads', ['data'], 'existing-agent'])
+  const c = fallbackInvestigation(make('Invoice download returns a blank PDF',
+    'Multiple invoices generate blank PDF files when downloaded. The problem continues across browsers.')).output
+  assert.equal(c.outcome, 'INVESTIGATION_REQUIRED')
+  assert.match(c.troubleshooting.join(' '), /rendering errors/)
+  assert.doesNotMatch(c.publicReply, /upload/i)
+  assert.deepEqual(c.knowledgeBase, [])
+})
+
+test('provider failure modes return bounded, distinct issues without generated output', async () => {
+  const schema = z.strictObject({ answer: z.string() })
+  const cases = [
+    ['unavailable model', () => new Response(null, { status: 404 }), /route the configured model/, 2],
+    ['rate limit', () => new Response(null, { status: 429, headers: { 'Retry-After': '90' } }), /rate limiting/, 1],
+    ['daily quota', () => Response.json({ error: { message: 'free daily quota' } }, { status: 429 }), /daily free-model quota/, 1],
+    ['invalid structured response', () => Response.json({ choices: [{ message: { content: '{"wrong":true}' } }] }), /expected format/, 2],
+    ['timeout', (_url, { signal }) => new Promise((_, reject) => {
+      const keepAlive = setTimeout(() => reject(new Error('Timeout signal did not fire')), 500)
+      signal.addEventListener('abort', () => { clearTimeout(keepAlive); reject(signal.reason) }, { once: true })
+    }), /too long/, 2],
+    ['missing configuration', () => assert.fail('Should not contact OpenRouter'), /unconfigured/, 0],
+  ]
+  for (const [name, fetchRequest, issue, expected] of cases) {
+    let calls = 0
+    const result = await requestStructuredDraft({ key: expected ? 'mock' : '', model: 'test/model:free',
+      attemptTimeoutMs: 20, async fetchRequest(...args) { calls++; return fetchRequest(...args) },
+    }, schema, 'support_test', 'Return JSON.', {}, { maxAttempts: 2 })
+    assert.equal(result.output, undefined, name)
+    assert.match(result.issue, issue, name)
+    assert.equal(calls, expected, name)
+  }
 })

@@ -53,3 +53,11 @@ Save suggestions separately from applied fields and reject outdated approvals af
 ## Code0 evidence
 
 Record three to five real activities in the README and optionally in a separate log. For each entry include the task, what Code0 helped with, how you independently verified the result, and the outcome. Good candidates are tracing ticket creation, reviewing ownership rules, validating OpenRouter responses, and debugging status transitions. [Code0 extension](https://marketplace.visualstudio.com/items?itemName=frigga.code0)
+
+## Final investigation workflow
+
+The AI Investigation panel displays current evidence and preserves prior investigations and previously saved manual findings. Ticket editing applies AI recommendations as a draft underneath explicit agent edits. Replies enter the existing composer through a review action. The API keeps reply sending, incident approval and ticket resolution under agent control.
+
+MongoDB stores conversation and private investigations separately. A substantive new reply or authorized note invalidates the investigation revision. The next explicit analysis uses the latest bounded context. A version fence discards work generated from a superseded snapshot. Internal notes are opt-in for investigation context, and model-generated public wording uses public context when private evidence was supplied.
+
+Published articles and related tickets come from MongoDB. Agent suggestions use active and P1 assignment counts. The worker uses request deduplication, per-ticket throttling, timeouts and bounded provider retries. If OpenRouter cannot deliver valid output, the panel labels evidence-based fallback guidance and the ticket remains editable.

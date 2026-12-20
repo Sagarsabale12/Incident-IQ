@@ -126,6 +126,7 @@ export function RelatedTickets({ api, ticket, revision, suggestions, openTicket,
       <small>{item.status} · {item.reason}</small><button className="secondary" disabled={busy} onClick={() => update(path + '/related', 'PUT', { ticketId: item._id, type: 'related' })}>Approve link</button>
       <button className="secondary" onClick={() => setDismissed([...dismissed, item._id])}>Dismiss</button>
     </div>)}
+    {links.data && !candidates.length && !links.data.links.length && <p className="muted">No related tickets found.</p>}
     <div className="module-toolbar"><label>Find a ticket<input value={query} onChange={(event) => { setQuery(event.target.value); setCandidate('') }} maxLength={100} /></label>
       {query.trim().length > 2 && matches.data && <label>Matching ticket<select value={candidate} onChange={(event) => setCandidate(event.target.value)}>
         <option value="">Select ticket</option>{matches.data.items.filter((item) => item._id !== ticket._id).map((item) => <option value={item._id} key={item._id}>IQ-{item.number} · {item.title}</option>)}</select></label>}

@@ -7,6 +7,7 @@ import mongoose from 'mongoose'
 import MongoStore from 'connect-mongo'
 import { createApp } from '../app.js'
 import { Ticket, User } from '../models.js'
+import { Article } from '../knowledge.js'
 import { hashPassword } from '../password.js'
 
 test('ticket workflow with MongoDB, sessions, and reviewed AI investigation', {
@@ -31,6 +32,7 @@ test('ticket workflow with MongoDB, sessions, and reviewed AI investigation', {
     name, email: `${name}@example.com`, role: name === 'agent' ? 'agent' : 'requester', passwordHash,
   })))
   const contexts = []
+  let providerDown = false
   const secret = 'integration-test-only-session-secret'
   const appOrigin = 'https://support.example.com'
   server = createApp({
@@ -41,6 +43,7 @@ test('ticket workflow with MongoDB, sessions, and reviewed AI investigation', {
     openRouter: {
       key: 'test', model: 'test/model',
       fetchRequest: async (_url, { body }) => {
+        if (providerDown) return new Response(null, { status: 429, headers: { 'Retry-After': '60' } })
         const request = JSON.parse(body)
         const context = JSON.parse(request.messages[1].content)
         contexts.push(context)
@@ -48,7 +51,7 @@ test('ticket workflow with MongoDB, sessions, and reviewed AI investigation', {
         const question = { topic: 'download-behavior', informationType: 'observed-behavior',
           question: 'What happens when you select Download?', asked: null }
         const response = (output) => Response.json({ choices: [{ message: { content: JSON.stringify(output) } }] })
-        if (request.response_format.json_schema.name === 'ticket_public_draft') {
+        if (request.response_format.json_schema?.name === 'ticket_public_draft') {
           return response({ outstanding: [question], answered: [], publicSteps: [] })
         }
         const result = { outcome: 'INVESTIGATION_REQUIRED', summary: [report], facts: [report], missing: [],
@@ -229,6 +232,49 @@ test('ticket workflow with MongoDB, sessions, and reviewed AI investigation', {
   assert.equal(outage.priority, 'P1')
   assert.match(outage.majorIncident, /major incident/)
   assert.match(outage.nextActions[0], /release logs/)
+  await Article.create([
+    { title: 'Diagnose upload HTTP 413', summary: 'Check PDF upload size limits.', content: 'Compare permitted test uploads and inspect the gateway logs.', status: 'published' },
+    { title: 'Confidential upload HTTP 413', summary: 'Private draft.', content: 'Private.', status: 'draft' },
+    { title: 'Invoice branding', summary: 'Change a company logo.', content: 'Use the branding settings.', status: 'published' },
+  ])
+  providerDown = true
+  const upload = await createSample('Unable to upload PDF', 'I am unable to upload a PDF file.')
+  const uploadPath = '/tickets/' + upload._id
+  const clarification = await analyzeSample(upload)
+  assert.equal(clarification.source, 'fallback')
+  assert.equal(clarification.outcome, 'NEEDS_INFORMATION')
+  const initialUpload = await (await call(uploadPath + '/analysis', agent)).json()
+  assert.match(initialUpload.issue, /rate limiting/)
+  assert.equal((await call(uploadPath + '/messages', { ...agent, method: 'POST',
+    body: { body: clarification.publicReply, analysisRevision: initialUpload.revision } })).status, 201)
+  assert.equal((await call(uploadPath, { ...agent, method: 'PATCH', body: { status: 'Waiting for Requester' } })).status, 204)
+  const evidence = 'PDF files larger than 5 MB fail to upload with HTTP 413. Smaller files upload successfully. Three employees have reported this issue.'
+  assert.equal((await call(uploadPath + '/messages', { ...requester, method: 'POST', body: { body: evidence } })).status, 201)
+  const updatedUpload = await (await call(uploadPath + '/analysis', agent)).json()
+  assert.equal(updatedUpload.pending, false)
+  assert.equal(updatedUpload.current, false)
+  const observed = await analyzeSample(upload)
+  assert.equal(observed.outcome, 'INVESTIGATION_REQUIRED')
+  assert.deepEqual(observed.questions, [])
+  assert.match(observed.possibleCauses.join(' '), /request-body limit/)
+  assert.deepEqual(observed.knowledgeBase.map(({ title }) => title), ['Diagnose upload HTTP 413'])
+  const upgrade = await (await call(uploadPath + '/analysis', agent)).json()
+  const { priority, category, tags, assignee } = observed
+  assert.equal((await call(uploadPath, { ...agent, method: 'PATCH',
+    body: { analysisRevision: upgrade.revision, priority, category, tags, assignee: assignee._id } })).status, 204)
+  const savedUpload = await Ticket.findById(upload._id).lean()
+  assert.equal(savedUpload.status, 'Waiting for Requester')
+  assert.equal(savedUpload.category, 'Uploads')
+  assert.equal(String(savedUpload.assignee), assignee._id)
+  assert.equal(savedUpload.description, 'I am unable to upload a PDF file.')
+
+  const blank = await analyzeSample(await createSample('Invoice download returns a blank PDF',
+    'Multiple invoices generate blank PDF files when downloaded. The problem continues across browsers.'))
+  assert.equal(blank.outcome, 'INVESTIGATION_REQUIRED')
+  assert.match(blank.troubleshooting.join(' '), /rendering errors/)
+  assert.doesNotMatch(blank.publicReply, /upload/i)
+  assert.deepEqual(blank.knowledgeBase, [])
+  providerDown = false
   const now = Date.now()
   await Ticket.updateOne({ _id: invoice._id }, { $set: { sla: {
     startedAt: new Date(now - 45 * 60_000), warningPercent: 75, responseDue: new Date(now + 10 * 60_000),

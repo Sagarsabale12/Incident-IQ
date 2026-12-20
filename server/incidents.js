@@ -38,22 +38,27 @@ function jaccard(a, b) {
   return shared ? shared / (a.size + b.size - shared) : 0
 }
 const overview = 'number title status tags category createdAt'
-export async function relatedSuggestions(ticket) {
+export async function relatedSuggestions(ticket, latestEvidence) {
   const trackedTags = ticket.tags ?? []
   const earliest = new Date(+new Date(ticket.createdAt) - 60 * 86_400_000)
   const recent = await Ticket.find({ _id: { $ne: ticket._id }, createdAt: { $gte: earliest } })
-    .select(overview + ' description').sort('-createdAt').limit(300).lean()
+    .select(overview + ' description incident').sort('-createdAt').limit(300).lean()
   const titleWords = words(ticket.title)
   const bodyWords = words(ticket.description)
   return recent.flatMap((candidate) => {
-    const title = normalize(ticket.title) === normalize(candidate.title) ? 1 : jaccard(titleWords, words(candidate.title))
-    const body = jaccard(bodyWords, words(candidate.description))
+    const candidateTitle = words(candidate.title)
+    const candidateBody = words(candidate.description)
+    const title = normalize(ticket.title) === normalize(candidate.title) ? 1 : jaccard(titleWords, candidateTitle)
+    const conversationMatch = latestEvidence ? jaccard(words(latestEvidence), candidateBody) : 0
+    const body = Math.max(jaccard(bodyWords, candidateBody), conversationMatch)
     const category = ticket.category && normalize(ticket.category) === normalize(candidate.category) ? 1
       : jaccard(new Set(trackedTags), new Set(candidate.tags ?? []))
     const proximity = Math.max(0, 1 - Math.abs(+new Date(ticket.createdAt) - +candidate.createdAt) / (30 * 86_400_000))
     const similarity = Math.round(100 * (.6 * title + .23 * body + .12 * category + .05 * proximity))
-    if (similarity < 23 || (!title && !body)) return []
-    const reason = [title >= .4 && 'similar title', body >= .15 && 'shared description keywords', category > 0 && 'matching tags',
+    const sameIncident = Boolean(ticket.incident && String(ticket.incident) === String(candidate.incident))
+    const sharedTitle = [...titleWords].filter((word) => candidateTitle.has(word))
+    if (!sameIncident && (similarity < 23 || (title !== 1 && sharedTitle.length < 2 && body < .25))) return []
+    const reason = [sameIncident && 'linked to the same incident', title >= .4 && 'similar title', body >= .15 && 'shared description keywords', category > 0 && 'matching classification',
       proximity > .7 && 'reported around the same time'].filter(Boolean).join(', ')
     const { description, ...item } = candidate
     return [{ ...item, similarity, reason: reason || 'Shared title or description keywords' }]

@@ -118,13 +118,18 @@ async function answer(user, prompt, ticketId, config, useAi, history = []) {
       sla && 'Response SLA: ' + sla.response.status + '. Resolution SLA: ' + sla.resolution.status + '.'].filter(Boolean).join(' ')).join('\n') +
     (conversation.length ? '\n\nRecent public messages\n' + conversation.map(({ text }) => text).join('\n') : '')
     : articles.length ? 'These published help articles may apply.' : scopeMessage)
-  if (!useAi) return plain(local, references)
+  if (!useAi) {
+    const guidance = draftIntent && /\b(?:ticket|support request|issue report)\b/i.test(intent) && !agent && !facts.length
+      ? 'Describe what you were trying to do, what happened, and any error text. Include when it started or a comparison that helps reproduce it.'
+      : local
+    return plain(guidance, references)
+  }
   const result = await requestStructuredDraft(config, assistantSchema, 'workspace_answer',
     'Respond naturally to the current request using the recent dialogue. Stay within IncidentIQ and IT support. Use only the authorized snapshot for ticket facts and current metrics. ' +
     'Refer only to ticket references supplied by the application. If a referenced ticket is absent, say it is unavailable. Requesters can see only their own tickets and published help articles. ' +
     'For a requester explicitly drafting or improving a ticket, return an editable ticketDraft when the dialogue contains enough detail to describe the reported issue. Otherwise ask one focused follow-up and set ticketDraft to null. ' +
     'For agent drafting, write the public reply or resolution proposal in answer and set ticketDraft to null. Separate verified outcomes from suggested actions. ' +
-    'Workflow facts: agents review ticket fields, manually set status, and explicitly send replies; requesters submit and track their tickets, can reopen resolved work, and can rate resolutions. SLAs are targets. Do not promise exact response times.',
+    'Workflow facts: agents review ticket fields, manually set status, and explicitly send replies; requesters submit and track their tickets, can reopen resolved work, and can rate resolutions. SLAs are targets. Do not promise exact response times or claim to change tickets, perform fixes, access external systems, or send messages.',
     { role: user.role, request: redact(prompt, { ticketText: true }), dialogue: history.slice(-10).map(({ role, text, ticketDraft }) => ({
       role, text: redact(text, { ticketText: true })?.slice(0, 1200), ticketDraft,
     })), tickets: facts, conversation, workspace,
@@ -143,7 +148,7 @@ async function answer(user, prompt, ticketId, config, useAi, history = []) {
 export function registerAssistant(router, config, environment, requireAgent) {
   const rate = new Map()
   const inFlight = new Set()
-  const enabled = Boolean(environment.AI_EXTERNAL_DATA !== 'false' && config.key && config.model)
+  const enabled = Boolean(environment.AI_EXTERNAL_DATA !== 'false' && config.key && (config.model || config.fallbackModels?.length))
   const scope = (req) => ({ owner: req.user.id, role: req.user.role })
   const limit = (req, res, next) => {
     const now = Date.now()

@@ -53,7 +53,7 @@ export function recommendAssignee(workloads, ticket, priority = ticket.priority)
     (priority === 'P1' ? a.critical - b.critical : 0) ||
     a.active + 2 * a.critical - (b.active + 2 * b.critical) ||
     Number(b._id === assigned) - Number(a._id === assigned) || a.name.localeCompare(b.name) || a._id.localeCompare(b._id))
-  return agent ? { ...agent, reason: `${agent.name} has ${agent.active} other active tickets, including ${agent.critical} P1. The recommendation weighs active and critical assignments.` } : null
+  return agent ? { ...agent, reason: `${agent.name} has ${agent.active} other active tickets, including ${agent.critical} P1. Workload is based on open assignments. Agent availability is unknown.` } : null
 }
 
 export async function getActionCenter(offset = 0) {
